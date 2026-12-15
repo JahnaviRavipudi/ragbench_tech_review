@@ -1,3 +1,4 @@
+import argparse
 import os
 import json
 import warnings
@@ -190,12 +191,12 @@ def compute_retrieval_metrics_for_example(example, model, k_values=[2, 4]):
     return results
 
 
-def run_retrieval_experiment(dataset, dataset_name, model, sample_size=50):
+def run_retrieval_experiment(dataset, dataset_name, model, sample_size=50, seed=42):
     print(f"\n  Running retrieval on {dataset_name} (n={sample_size})...")
 
-    # Sample deterministically
-    np.random.seed(42)
-    indices = np.random.choice(len(dataset), size=min(sample_size, len(dataset)), replace=False)
+    # Sample deterministically (same draw as np.random.seed(seed) + np.random.choice)
+    rng = np.random.RandomState(seed)
+    indices = rng.choice(len(dataset), size=min(sample_size, len(dataset)), replace=False)
     indices.sort()
 
     all_results = []
@@ -327,11 +328,11 @@ def evaluate_generated_answer(generated_answer, context_sentences, reference_ans
 
 
 def run_llm_generation_experiment(dataset, dataset_name, dense_model, openai_client,
-                                   sample_size=20):
+                                   sample_size=20, seed=42, llm_model="gpt-3.5-turbo"):
     print(f"\n  Generating answers for {dataset_name} (n={sample_size})...")
 
-    np.random.seed(42)
-    indices = np.random.choice(len(dataset), size=min(sample_size, len(dataset)), replace=False)
+    rng = np.random.RandomState(seed)
+    indices = rng.choice(len(dataset), size=min(sample_size, len(dataset)), replace=False)
     indices.sort()
 
     generation_results = []
@@ -354,7 +355,7 @@ def run_llm_generation_experiment(dataset, dataset_name, dense_model, openai_cli
 
         # Generate with all documents
         result['original_generated'] = generate_answer_with_llm(
-            openai_client, question, all_docs
+            openai_client, question, all_docs, model=llm_model
         )
         if result['original_generated']:
             orig_eval = evaluate_generated_answer(
@@ -370,7 +371,7 @@ def run_llm_generation_experiment(dataset, dataset_name, dense_model, openai_cli
         bm25_context_texts = [s[1] for s in sentences if s[0] in set(bm25_top_keys)]
 
         result['bm25_k2_generated'] = generate_answer_with_llm(
-            openai_client, question, bm25_docs
+            openai_client, question, bm25_docs, model=llm_model
         )
         result['bm25_k2_context_keys'] = bm25_top_keys
         if result['bm25_k2_generated']:
@@ -387,7 +388,7 @@ def run_llm_generation_experiment(dataset, dataset_name, dense_model, openai_cli
         dense_context_texts = [s[1] for s in sentences if s[0] in set(dense_top_keys)]
 
         result['dense_k2_generated'] = generate_answer_with_llm(
-            openai_client, question, dense_docs
+            openai_client, question, dense_docs, model=llm_model
         )
         result['dense_k2_context_keys'] = dense_top_keys
         if result['dense_k2_generated']:
@@ -919,14 +920,51 @@ def plot_trace_summary_table(datasets_dict):
 
 
 
+def parse_args():
+    parser = argparse.ArgumentParser(description="TRACe analysis of RAGBench with BM25 and dense retrieval.")
+    parser.add_argument("--datasets", nargs="+", default=DATASETS, choices=DATASETS,
+                        help="RAGBench subsets to analyze (default: all six).")
+    parser.add_argument("--retrieval-samples", type=int, default=50,
+                        help="Examples per dataset for the retrieval experiment.")
+    parser.add_argument("--generation-samples", type=int, default=20,
+                        help="Examples per dataset for LLM answer generation.")
+    parser.add_argument("--seed", type=int, default=42, help="Seed for example sampling.")
+    parser.add_argument("--llm-model", default="gpt-3.5-turbo",
+                        help="OpenAI chat model used to generate answers.")
+    parser.add_argument("--skip-generation", action="store_true",
+                        help="Skip the OpenAI answer-generation step.")
+    return parser.parse_args()
+
+
+def write_results_summary(retrieval_summary, generation_results, path):
+    """Write the headline numbers as a Markdown table that can go straight into the README."""
+    lines = ["| Dataset | Config | Relevance | Utilization | n |", "|---|---|---|---|---|"]
+    for ds_name, summary in retrieval_summary.items():
+        for config, vals in summary.items():
+            if vals["mean_relevance"] is None:
+                continue
+            lines.append(f"| {ds_name} | {config} | {vals['mean_relevance']:.3f} | "
+                         f"{vals['mean_utilization']:.3f} | {vals['n']} |")
+    if generation_results:
+        lines += ["", "| Dataset | Context | Adherence proxy | Completeness proxy |", "|---|---|---|---|"]
+        for ds_name, examples in generation_results.items():
+            for config, label in [("original", "All docs"), ("bm25_k2", "BM25 k=2"), ("dense_k2", "Dense k=2")]:
+                adh = np.nanmean([ex.get(f"{config}_adherence_proxy", np.nan) for ex in examples])
+                comp = np.nanmean([ex.get(f"{config}_completeness_proxy", np.nan) for ex in examples])
+                lines.append(f"| {ds_name} | {label} | {adh:.3f} | {comp:.3f} |")
+    with open(path, "w") as f:
+        f.write("\n".join(lines) + "\n")
+
+
 def main():
+    args = parse_args()
     print("=" * 60)
     print("RAGBench Tech Review - Analysis Pipeline")
     print("=" * 60)
 
-    # Pull all six dataset subsets from HuggingFace
+    # Pull the RAGBench subsets from HuggingFace
     print("\nLoading RAGBench datasets...")
-    datasets_dict = load_all_datasets(DATASETS)
+    datasets_dict = load_all_datasets(args.datasets)
     if not datasets_dict:
         print("ERROR: No datasets loaded.")
         return
@@ -941,7 +979,7 @@ def main():
     retrieval_results = {}
     for ds_name, ds in datasets_dict.items():
         retrieval_results[ds_name] = run_retrieval_experiment(
-            ds, ds_name, dense_model, sample_size=50
+            ds, ds_name, dense_model, sample_size=args.retrieval_samples, seed=args.seed
         )
 
     # Aggregate and save retrieval numbers
@@ -970,14 +1008,16 @@ def main():
     # Generate answers under each retrieval config and compare adherence/completeness
     generation_results = {}
     api_key = os.environ.get("OPENAI_API_KEY")
-    if OPENAI_AVAILABLE and api_key:
-        print("\nGenerating answers with GPT-3.5-turbo...")
+    generation_datasets = [d for d in ['hotpotqa', 'msmarco', 'covidqa'] if d in datasets_dict]
+    if OPENAI_AVAILABLE and api_key and not args.skip_generation and generation_datasets:
+        print(f"\nGenerating answers with {args.llm_model}...")
         openai_client = OpenAI(api_key=api_key)
 
-        for ds_name in ['hotpotqa', 'msmarco', 'covidqa']:
+        for ds_name in generation_datasets:
             generation_results[ds_name] = run_llm_generation_experiment(
                 datasets_dict[ds_name], ds_name, dense_model,
-                openai_client, sample_size=20
+                openai_client, sample_size=args.generation_samples,
+                seed=args.seed, llm_model=args.llm_model,
             )
 
         with open(os.path.join(FIGURES_DIR, 'generation_results.json'), 'w') as f:
@@ -1007,7 +1047,11 @@ def main():
             if ex.get('dense_k2_generated'):
                 print(f"    Generated (Dense k=2): {ex['dense_k2_generated'][:100]}...")
     else:
-        if not OPENAI_AVAILABLE:
+        if args.skip_generation:
+            print("\nSkipping LLM generation: --skip-generation was set.")
+        elif not generation_datasets:
+            print("\nSkipping LLM generation: none of hotpotqa, msmarco, covidqa were selected.")
+        elif not OPENAI_AVAILABLE:
             print("\nSkipping LLM generation: openai package not installed.")
         elif not api_key:
             print("\nSkipping LLM generation: OPENAI_API_KEY not set.")
@@ -1059,6 +1103,9 @@ def main():
 
     if generation_results:
         plot_generation_comparison(generation_results)
+
+    write_results_summary(retrieval_summary, generation_results,
+                          os.path.join(FIGURES_DIR, 'results_summary.md'))
 
     print("\n" + "=" * 60)
     print("Done. All figures saved to:", FIGURES_DIR)
