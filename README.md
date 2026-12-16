@@ -62,30 +62,43 @@ ragbench_tech_review/
 
 ## Setup and running
 
-You'll need Python 3.9+ and an OpenAI API key for the answer generation step.
+You'll need Python 3.9+ and, for the answer-generation step only, an OpenAI API key.
 
 ```bash
-git clone https://github.com/<your-username>/ragbench_tech_review.git
+git clone https://github.com/JahnaviRavipudi/ragbench_tech_review.git
 cd ragbench_tech_review
 
 python -m venv venv
-venv\Scripts\activate
+source venv/bin/activate        # Windows: venv\Scripts\activate
 
 pip install -r requirements.txt
 
-cp .env.example .env
-# add your OpenAI API key to .env
+cp .env.example .env            # Windows: copy .env.example .env
+# add your OpenAI API key to .env (optional)
 ```
 
-To run:
+To run the full analysis:
 
 ```bash
 python analyze_ragbench.py
 ```
 
-The first run will take a bit longer since it downloads the datasets from HuggingFace and the MiniLM model. After that, everything is cached locally.
+The first run takes longer because it downloads the datasets from HuggingFace and the MiniLM model. After that, everything is cached locally. Without an API key, every step except answer generation still runs.
 
----
+Useful options:
+
+```bash
+python analyze_ragbench.py --datasets hotpotqa covidqa      # analyze a subset
+python analyze_ragbench.py --retrieval-samples 200 --seed 7 # bigger, differently seeded sample
+python analyze_ragbench.py --skip-generation                # no OpenAI calls
+python analyze_ragbench.py --llm-model gpt-4o-mini          # another generator
+```
+
+Sampling is seeded (default `--seed 42`), so the same options always pick the same examples.
+
+## Results
+
+Each run writes `figures/results_summary.md`, a Markdown table of mean relevance and utilization for every dataset and retrieval setup (BM25 and dense, k=2 and k=4), plus the adherence and completeness proxies when answer generation ran. The figures (TRACe distributions, failure modes, metric correlations, retrieval comparison, k sensitivity) are saved next to it in `figures/`.
 
 ## Reproducing the paper's baselines
 
