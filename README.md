@@ -1,5 +1,7 @@
 # RAGBench Tech Review
 
+[![tests](https://github.com/JahnaviRavipudi/ragbench_tech_review/actions/workflows/tests.yml/badge.svg)](https://github.com/JahnaviRavipudi/ragbench_tech_review/actions/workflows/tests.yml)
+
 **Jahnavi Ravipudi** (jr84@illinois.edu)
 CS 410 — Text Information Systems, UIUC, Spring 2026
 
@@ -46,6 +48,8 @@ All figures get saved to `figures/`.
 ```
 ragbench_tech_review/
 ├── analyze_ragbench.py        # Main script
+├── trace_metrics.py           # TRACe metrics, overlap proxies, failure-mode rules
+├── tests/                     # Unit tests for trace_metrics.py
 ├── ragbench/                  # Vendored from github.com/rungalileo/ragbench
 │   ├── constants.py           #   Field names, HuggingFace config
 │   ├── evaluation.py          #   RMSE, AUROC, metric calculation
@@ -99,6 +103,17 @@ Sampling is seeded (default `--seed 42`), so the same options always pick the sa
 ## Results
 
 Each run writes `figures/results_summary.md`, a Markdown table of mean relevance and utilization for every dataset and retrieval setup (BM25 and dense, k=2 and k=4), plus the adherence and completeness proxies when answer generation ran. The figures (TRACe distributions, failure modes, metric correlations, retrieval comparison, k sensitivity) are saved next to it in `figures/`.
+
+## Tests
+
+The metric code lives in `trace_metrics.py`, apart from the retrieval and LLM dependencies, so it can be tested on its own:
+
+```bash
+pip install numpy scikit-learn pytest
+pytest -q
+```
+
+The tests check relevance and utilization on hand-made sentence keys, the adherence and completeness proxies on answers with full, partial and no overlap, RMSE and AUROC with missing values, and the failure-mode rules, including which stage wins when several fail and what happens exactly on a threshold. They run on every push and pull request.
 
 ## Reproducing the paper's baselines
 
